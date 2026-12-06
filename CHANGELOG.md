@@ -12,10 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **dnspython 2.9.2 / opentelemetry-api 1.45.2**: Lock overrides clear CVE-2026-128089 and CVE-2026-126360 so `pip-audit` no longer fails on undocumented advisories.
+- **filelock 4.3.3**: The lock override leaves the CVE-2026-144333 batch (30 advisories on 4.2.4). Docs portal overrides move `cross-spawn` to 8.0.0 (CVE-2026-137199) and `websocket-driver` to 0.8.3 (CVE-2026-140004).
 - **Docker socket hardening (#213)**: `zyrabit-api` no longer mounts the host `/var/run/docker.sock`. MCP `docker_*` tools reach a read-only `tecnativa/docker-socket-proxy` (`CONTAINERS` only) and filter containers with `DOCKER_MCP_CONTAINER_ALLOWLIST` (default `zyrabit-*`). Chroma (`zyrabit-db`) no longer publishes host port `8000` (compose-network only). Compose integrity tests reject a raw API sock mount or a published Chroma port.
 
 ### Fixed
 
+- **Cited passages sit next to the answer (#137)**: Chat no longer hides `[EVIDENCE:…]` behind an English “Sources” panel. The matching file, page, and excerpt render in Spanish beside the answer. A greeting with no sources stays free of an empty citation block, and the reasoning disclosure still folds separately.
 - **`zyra status` / `verify` no longer report a healthy incomplete stack (#212)**: `status` requires `zyrabit-api`, `zyrabit-web`, `zyrabit-db`, `zyrabit-mcp`, and the Docker engine container when the provider uses one. The JSON/`status` display uses real container names (`zyrabit-web`, not the Compose project label `zyrabit-platform`). `verify` waits out Docker health `starting` (or fails after `VERIFY_STARTING_TIMEOUT_SECONDS`, default 60) instead of treating it as OK.
 - **Hybrid retrieval no longer blocks Spanish questions on English documents (#208)**: Evidence selection keeps strong vector hits *or* lexical term matches. Instruction words (`resume`, `explica`, `viñetas`, …) are stripped from the lexical gate. Vector distances from `similarity_search_with_score` feed the strength check so out-of-domain weak neighbors still abstain.
 - **`/v1/extract` renames `valid` → `schema_valid` (#214)**: The flag only means required fields and JSON types match the schema, not that values are factually grounded. Response adds `ungrounded_fields` for string/number values that do not appear literally in the source text. Breaking rename — update clients that read `valid`.
