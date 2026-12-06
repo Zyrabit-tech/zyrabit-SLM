@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Semgrep Code on the security workflow (#159)**: `security.yml` runs `semgrep scan` in the official `semgrep/semgrep` image with the Python and JavaScript Code rules. `semgrep ci` exits when `SEMGREP_APP_TOKEN` is unset, so the job stays in CI and does not turn on Secrets, Supply Chain, or Managed Scans. `pip-audit`, Trivy, and gitleaks are unchanged.
 - **Gitleaks on pushes, pull requests, and the weekly audit (#158)**: `security.yml` scans the full git history with the open-source gitleaks 8.24.3 CLI. The action wrapper stops an organization repository when `GITLEAKS_LICENSE` is unset, so the job runs the binary directly. `gitleaks.toml` allowlists only the unit-test fixtures and the docs placeholder `zyrabit-local-token`. `pip-audit` and Trivy are unchanged.
 - **Empty default PII name list (#138)**: When the spaCy model is missing, the name fallback no longer ships with personal names. `PII_CUSTOM_NAMES` still accepts a comma-separated list for that deployment.
 - **dnspython 2.9.2 / opentelemetry-api 1.45.2**: Lock overrides clear CVE-2026-128089 and CVE-2026-126360 so `pip-audit` no longer fails on undocumented advisories.

@@ -77,3 +77,18 @@ jobs:
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz" \
             | tar -xz -C /tmp gitleaks
           /tmp/gitleaks detect --source . --config gitleaks.toml --redact --verbose --exit-code 1
+
+  semgrep:
+    name: Semgrep Code
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # semgrep ci exits before scanning when SEMGREP_APP_TOKEN is unset.
+      # This is Semgrep Community Edition: the official image, the Python
+      # and JavaScript Code rules, and no Secrets, Supply Chain, or Managed Scan.
+      - name: Scan Python and JavaScript
+        run: semgrep scan --config p/python --config p/javascript --error --metrics=off
