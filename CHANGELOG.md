@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Gitleaks on pushes, pull requests, and the weekly audit (#158)**: `security.yml` scans the full git history with `gitleaks/gitleaks-action@v3`. The org license stays in `secrets.GITLEAKS_LICENSE`. `gitleaks.toml` allowlists only the unit-test fixtures and the docs placeholder `zyrabit-local-token`. `pip-audit` and Trivy are unchanged.
+- **Gitleaks on pushes, pull requests, and the weekly audit (#158)**: `security.yml` scans the full git history with the open-source gitleaks 8.24.3 CLI. The action wrapper stops an organization repository when `GITLEAKS_LICENSE` is unset, so the job runs the binary directly. `gitleaks.toml` allowlists only the unit-test fixtures and the docs placeholder `zyrabit-local-token`. `pip-audit` and Trivy are unchanged.
 - **Empty default PII name list (#138)**: When the spaCy model is missing, the name fallback no longer ships with personal names. `PII_CUSTOM_NAMES` still accepts a comma-separated list for that deployment.
 - **dnspython 2.9.2 / opentelemetry-api 1.45.2**: Lock overrides clear CVE-2026-128089 and CVE-2026-126360 so `pip-audit` no longer fails on undocumented advisories.
 - **filelock 4.3.3**: The lock override leaves the CVE-2026-144333 batch (30 advisories on 4.2.4). Docs portal overrides move `cross-spawn` to 8.0.0 (CVE-2026-137199) and `websocket-driver` to 0.8.3 (CVE-2026-140004).
