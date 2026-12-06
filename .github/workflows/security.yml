@@ -92,3 +92,22 @@ jobs:
       # and JavaScript Code rules, and no Secrets, Supply Chain, or Managed Scan.
       - name: Scan Python and JavaScript
         run: semgrep scan --config p/python --config p/javascript --error --metrics=off
+
+  codeql_analysis:
+    name: CodeQL Semantic Audit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python, javascript
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
