@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **CodeQL job restored**: `security.yml` again runs `codeql_analysis` for Python and JavaScript, which is the configuration Code Scanning already has. The default setup stays off so a second analysis category is not created.
+
 ## [2.4.10] - 2026-12-06
 
 ### Security
