@@ -58,3 +58,22 @@ jobs:
           format: 'table'
           exit-code: '1'
           severity: 'CRITICAL'
+
+  gitleaks:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The gitleaks-action wrapper exits before scanning an organization
+      # repository when GITLEAKS_LICENSE is unset. This step runs the same
+      # open-source binary the action would have downloaded.
+      - name: Scan commits for secrets
+        run: |
+          version=8.24.3
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz" \
+            | tar -xz -C /tmp gitleaks
+          /tmp/gitleaks detect --source . --config gitleaks.toml --redact --verbose --exit-code 1
