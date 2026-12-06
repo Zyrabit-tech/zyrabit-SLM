@@ -1,6 +1,7 @@
+import os
 import re
 import logging
-from typing import Dict, List, Tuple, Protocol
+from typing import Dict, List, Optional, Tuple, Protocol
 from dataclasses import dataclass, field
 
 logger = logging.getLogger("zyrabit.security")
@@ -204,7 +205,7 @@ class PiiEngine:
 
 # --- Singleton Engine ---
 
-_DEFAULT_DETECTERS = [
+_REGEX_DETECTERS = [
     RegexDetector("email", r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'),
     RegexDetector("card", r'\b(?:\d[ -]*?){13,19}\b', is_luhn_valid),
     RegexDetector("phone", r'\b(?:\+?\d{1,3}[- ]?)?(?:\(?\d{3}\)?[- ]?)?\d{3}[- ]?\d{4}\b'),
@@ -215,19 +216,34 @@ _DEFAULT_DETECTERS = [
     RegexDetector("amount", r'\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?')
 ]
 
-if nlp:
-    _DEFAULT_DETECTERS.append(SpacyNerDetector())
-else:
-    # Fallback name detector when SpaCy models are unavailable.
-    # Customize via PII_CUSTOM_NAMES env var (comma-separated).
-    # Example: PII_CUSTOM_NAMES="John Doe,Jane Doe,Alice Smith"
-    import os as _os
-    _custom_names_str = _os.getenv("PII_CUSTOM_NAMES", "John Doe,Alice Doe,Abraham Gomez,Alice,John,Jane Doe")
-    _custom_names = [n.strip() for n in _custom_names_str.split(",") if n.strip()]
-    if _custom_names:
-        _name_pattern = r'(?i)\b(' + '|'.join(re.escape(n) for n in _custom_names) + r')\b'
-        _DEFAULT_DETECTERS.append(RegexDetector("name", _name_pattern))
 
+def custom_name_detector(raw: Optional[str] = None) -> Optional[RegexDetector]:
+    """Name fallback used only when a spaCy model is not loaded.
+
+    ``PII_CUSTOM_NAMES`` defaults to empty, so a fresh install does not
+    special-case real people. A comma-separated value masks those exact names.
+    """
+    if raw is None:
+        raw = os.getenv("PII_CUSTOM_NAMES", "")
+    names = [name.strip() for name in raw.split(",") if name.strip()]
+    if not names:
+        return None
+    pattern = r'(?i)\b(' + '|'.join(re.escape(name) for name in names) + r')\b'
+    return RegexDetector("name", pattern)
+
+
+def build_default_detectors(*, ner_available: bool, custom_names: Optional[str] = None) -> List[Detector]:
+    detectors: List[Detector] = list(_REGEX_DETECTERS)
+    if ner_available:
+        detectors.append(SpacyNerDetector())
+        return detectors
+    name_detector = custom_name_detector(custom_names)
+    if name_detector is not None:
+        detectors.append(name_detector)
+    return detectors
+
+
+_DEFAULT_DETECTERS = build_default_detectors(ner_available=nlp is not None)
 _DEFAULT_ENGINE = PiiEngine(_DEFAULT_DETECTERS)
 
 def anonymize_text(text: str) -> AnonymizationResult:

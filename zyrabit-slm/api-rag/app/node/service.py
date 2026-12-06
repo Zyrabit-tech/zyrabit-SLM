@@ -87,7 +87,9 @@ class NodeService:
         new_document_id, job_id = str(uuid.uuid4()), str(uuid.uuid4())
         self.metadata.create_document(new_document_id, source.id, type(self.parser).__name__)
         self.metadata.create_job(IngestionJob(job_id, source.id, "queued", "reindex-accepted"))
-        task = asyncio.create_task(self._process(job_id, new_document_id, source))
+        task = asyncio.create_task(
+            self._process(job_id, new_document_id, source, previous_document_id=document_id)
+        )
         self._tasks.add(task); task.add_done_callback(self._tasks.discard)
         return {"status": "queued", "job_id": job_id, "source_id": source.id, "document_id": new_document_id, "reindexed_from": document_id}
 
@@ -98,7 +100,7 @@ class NodeService:
             row = conn.execute("SELECT id FROM node_documents WHERE source_id=? ORDER BY created_at DESC LIMIT 1", (source_id,)).fetchone()
         return row[0] if row else None
 
-    async def _process(self, job_id: str, document_id: str, source) -> None:
+    async def _process(self, job_id: str, document_id: str, source, previous_document_id: str | None = None) -> None:
         started = time.perf_counter()
         try:
             self.metadata.update_job(job_id, "processing", "extracting")
@@ -116,6 +118,11 @@ class NodeService:
             if self.retrieval_mode == "hybrid":
                 self.metadata.update_job(job_id, "processing", "indexing_vectors")
                 await asyncio.to_thread(self.vector_index.upsert, evidence)
+            if previous_document_id and self.vector_index:
+                # Drop the prior version's vectors only after the new index write
+                # succeeds so a failed reindex does not erase a still-usable copy.
+                self.metadata.update_job(job_id, "processing", "cleaning_previous_vectors")
+                await asyncio.to_thread(self.vector_index.delete, previous_document_id)
             self.metadata.set_document_status(document_id, "ready")
             self.metadata.update_job(job_id, "ready", "indexed", metrics={"evidence_units": len(evidence), "retrieval_mode": self.retrieval_mode, "elapsed_seconds": round(time.perf_counter() - started, 3)})
         except Exception as exc:
@@ -127,17 +134,18 @@ class NodeService:
     def documents(self) -> list[dict]: return self.metadata.list_documents()
 
     async def delete_document(self, document_id: str) -> bool:
+        if not self.metadata.get_document(document_id):
+            return False
+        # Privacy: remove vectors before dropping metadata so a failed vector
+        # delete never reports HTTP success while page_content remains in Chroma.
+        if self.vector_index:
+            self.vector_index.delete(document_id)
         result = self.metadata.delete_document(document_id)
         if not result:
             return False
         stored_path = result.get("stored_path")
         if stored_path:
             self.source_store.delete(stored_path)
-        if self.vector_index:
-            try:
-                self.vector_index.delete(document_id)
-            except Exception:
-                pass
         return True
 
     def clear_session(self, session_id: str) -> None: self.metadata.clear_history(session_id)
@@ -173,6 +181,7 @@ class NodeService:
             session_context = self.update_session_context(session_id, document_id)
         effective_question = self._effective_question(question, session_context)
         rag_t0 = time.time()
+        retrieval_degraded = False
         if not document_id and self._is_conversational(effective_question):
             selected = []
             rag_retrieval_ms = 0.0
@@ -180,8 +189,16 @@ class NodeService:
             lexical = self.metadata.search_lexical(effective_question, limit=16, document_id=document_id)
             vector: list[EvidenceUnit] = []
             if self.retrieval_mode == "hybrid" and self.vector_index:
-                try: vector = await asyncio.to_thread(self.vector_index.search, effective_question, 16, document_id)
-                except Exception: vector = []
+                try:
+                    vector = await asyncio.to_thread(self.vector_index.search, effective_question, 16, document_id)
+                except Exception as exc:
+                    # Do not silent-swallow: lexical still works, but the receipt must say so.
+                    retrieval_degraded = True
+                    logger.warning(
+                        "Vector search failed; degrading to lexical-only retrieval: %s",
+                        exc,
+                    )
+                    vector = []
             selected = self._select_relevant_evidence(effective_question, lexical, vector, document_id)
             rag_retrieval_ms = round((time.time() - rag_t0) * 1000, 2)
             if document_id and not selected:
@@ -194,10 +211,20 @@ class NodeService:
                     "decision": "abstention-insufficient-evidence",
                     "abstention": True
                 }
+                if retrieval_degraded:
+                    metadata["retrieval"] = "lexical-fallback"
                 self.metadata.append_message(session_id, "user", question, document_id=document_id)
                 self.metadata.append_message(session_id, "assistant", answer, metadata=metadata, document_id=document_id)
                 return {"response": answer, "metadata": metadata}
-        return await self._model_response(question, session_id, selected, document_id, session_context, rag_retrieval_ms=rag_retrieval_ms)
+        return await self._model_response(
+            question,
+            session_id,
+            selected,
+            document_id,
+            session_context,
+            rag_retrieval_ms=rag_retrieval_ms,
+            retrieval="lexical-fallback" if retrieval_degraded else None,
+        )
 
     @staticmethod
     def _is_conversational(question: str) -> bool:
@@ -239,12 +266,24 @@ class NodeService:
         """Compatibility wrapper for callers outside the Node query pipeline."""
         return await self._model_response(question, session_id, [])
 
-    async def _model_response(self, question: str, session_id: str, evidence: list[EvidenceUnit], document_id: str | None = None, session_context: dict | None = None, rag_retrieval_ms: float = 0.0) -> dict:
+    async def _model_response(
+        self,
+        question: str,
+        session_id: str,
+        evidence: list[EvidenceUnit],
+        document_id: str | None = None,
+        session_context: dict | None = None,
+        rag_retrieval_ms: float = 0.0,
+        retrieval: str | None = None,
+    ) -> dict:
         """Generate one answer from model knowledge plus bounded local evidence."""
         context = self._bounded_context(evidence)
         history = self.metadata.get_history(session_id)
         session_context = session_context or self.metadata.get_session_context(session_id)
         prompt = self._prompt(question, context, history, session_context)
+        # Default matches NodeService.__init__; getattr keeps unit stubs that
+        # build via __new__ from crashing when they only exercise grounding.
+        retrieval_mode = retrieval or getattr(self, "retrieval_mode", "hybrid")
         try:
             answer, metrics = await asyncio.to_thread(self.inference.answer, prompt)
         except Exception as exc:
@@ -253,27 +292,41 @@ class NodeService:
             if not ready:
                 return self._no_evidence_response(question)
             err_msg = f"⚠️ Error en el motor de inferencia: No se pudo conectar al runtime ({exc}). Verifica que el motor configurado esté activo y escuchando."
+            error_metadata = {
+                "sources": [],
+                "rag_hits": 0,
+                "context_hits": len(evidence),
+                "rag_retrieval_ms": rag_retrieval_ms,
+                "decision": "engine-offline-error",
+                "error": str(exc),
+            }
+            if retrieval:
+                error_metadata["retrieval"] = retrieval
             return {
                 "response": err_msg,
-                "metadata": {
-                    "sources": [],
-                    "rag_hits": 0,
-                    "context_hits": len(evidence),
-                    "rag_retrieval_ms": rag_retrieval_ms,
-                    "decision": "engine-offline-error",
-                    "error": str(exc),
-                }
+                "metadata": error_metadata,
             }
         grounded, cited = self._validate_grounding(answer, evidence)
-        decision = "model-with-evidence" if grounded else "model-knowledge"
+        if not grounded and document_id and evidence:
+            # Cite-or-abstain: when a document is selected but the model did not
+            # emit a verifiable citation, surface the retrieved excerpt instead of
+            # returning ungrounded prose as model-knowledge.
+            answer = self._extractive_fallback(evidence)
+            grounded, cited = self._validate_grounding(answer, evidence)
+            decision = "evidence-extractive-fallback"
+        else:
+            decision = "model-with-evidence" if grounded else "model-knowledge"
         metadata = {
             "sources": self._sources(cited),
             "rag_hits": len(cited),
             "context_hits": len(evidence),
             "rag_retrieval_ms": rag_retrieval_ms,
+            "retrieval": retrieval_mode,
             "decision": decision,
             **metrics
         }
+        if retrieval:
+            metadata["retrieval"] = retrieval
 
         # Record real-time Prometheus telemetry for Grafana dashboards
         try:
@@ -389,11 +442,19 @@ class NodeService:
             "metadata": {**metadata, "decision": "evidence-not-found"},
         }
 
-    @staticmethod
-    def _validate_grounding(answer: str, evidence: list[EvidenceUnit]) -> tuple[bool, list[EvidenceUnit]]:
-        """Accept only model output that cites actual evidence IDs supplied to it."""
+    # Canonical citation is [EVIDENCE:uuid]. Small models often echo the prompt
+    # header variants (id=, uuid=, trailing locator fields); accept those when
+    # the UUID was actually supplied in the evidence set.
+    _EVIDENCE_CITE = re.compile(
+        r"\[EVIDENCE[:\s]*(?:id|uuid)?\s*[=:]?\s*([0-9a-fA-F-]{36})[^\]]*\]",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _validate_grounding(cls, answer: str, evidence: list[EvidenceUnit]) -> tuple[bool, list[EvidenceUnit]]:
+        """Accept model output that cites evidence IDs actually supplied to it."""
         allowed = {item.id: item for item in evidence}
-        cited_ids = re.findall(r"\[EVIDENCE:([0-9a-fA-F-]{36})\]", answer)
+        cited_ids = cls._EVIDENCE_CITE.findall(answer)
         if not cited_ids or any(identifier not in allowed for identifier in cited_ids):
             return False, []
         # A model must not disclose chain-of-thought as a side effect of trying
@@ -410,6 +471,19 @@ class NodeService:
         if len(excerpt) > 900: excerpt = f"{excerpt[:897].rstrip()}…"
         return f"No puedo verificar una respuesta redactada por el modelo con evidencia trazable. Este es el fragmento recuperado del documento seleccionado:\n\n{excerpt}\n\n[EVIDENCE:{item.id}]"
 
+    # Instruction / formatting words must not inflate the lexical relevance gate (#208).
+    _INSTRUCTION_STOP_WORDS = {
+        "resume", "resumir", "resumen", "explica", "explicar", "explicame", "explicalo",
+        "vineta", "vinetas", "bullet", "bullets", "lista", "list", "lists",
+        "please", "porfavor", "hazme", "escribe", "redacta", "describe", "describir",
+        "summary", "summarize", "summarise", "tell", "show", "write", "make",
+        "punto", "puntos", "breve", "corto", "detallado",
+    }
+    # Cosine / embedding distance: lower is closer. Above this is not "high similarity".
+    _MAX_VECTOR_DISTANCE = 0.75
+    _MIN_VECTOR_SIMILARITY = 0.35
+    _VECTOR_RANK_KEEP = 4
+
     @staticmethod
     def _query_terms(question: str) -> set[str]:
         """Keep only meaningful terms for a conservative local relevance gate."""
@@ -420,9 +494,30 @@ class NodeService:
             "otra", "vez", "chingado", "chale", "rayos", "carajo", "dime", "zyra",
             "explain", "better", "more", "that", "this", "again", "continue",
             "and", "are", "do", "for", "how", "is", "of", "the", "to", "what", "which", "with",
+            *NodeService._INSTRUCTION_STOP_WORDS,
         }
         normalized = unicodedata.normalize("NFKD", question).encode("ascii", "ignore").decode().lower()
         return {token.rstrip("s") for token in re.findall(r"[a-z0-9]{3,}", normalized) if token not in stop_words}
+
+    @classmethod
+    def _vector_hit_is_strong(cls, item: EvidenceUnit, vector_rank: int | None, document_id: str | None) -> bool:
+        """True when a vector candidate is high-similarity (or top-ranked when scoped and unscored)."""
+        if vector_rank is None:
+            return False
+        meta = item.metadata or {}
+        if "similarity" in meta:
+            try:
+                return float(meta["similarity"]) >= cls._MIN_VECTOR_SIMILARITY
+            except (TypeError, ValueError):
+                return False
+        for key in ("vector_distance", "distance"):
+            if key in meta:
+                try:
+                    return float(meta[key]) <= cls._MAX_VECTOR_DISTANCE
+                except (TypeError, ValueError):
+                    return False
+        # No numeric score from the adapter: only trust top ranks when scoped to a document.
+        return document_id is not None and vector_rank <= cls._VECTOR_RANK_KEEP
 
     @staticmethod
     def _is_general_knowledge_question(question: str) -> bool:
@@ -432,7 +527,7 @@ class NodeService:
         return technical_topic and not asks_for_document
 
     def _select_relevant_evidence(self, question: str, lexical: list[EvidenceUnit], vector: list[EvidenceUnit], document_id: str | None) -> list[EvidenceUnit]:
-        """Rank retrieved candidates and keep only evidence with textual support."""
+        """Rank retrieved candidates; keep lexical matches OR strong vector hits (#208)."""
         terms = self._query_terms(question)
         if not terms:
             return []
@@ -444,21 +539,43 @@ class NodeService:
             text = unicodedata.normalize("NFKD", item.content).encode("ascii", "ignore").decode().lower()
             return sum(term in text for term in terms)
 
+        vector_rank = {item.id: rank for rank, item in enumerate(vector, start=1)}
         fused: dict[str, tuple[EvidenceUnit, float]] = {}
         for rank, item in enumerate(lexical, start=1):
             fused[item.id] = (item, fused.get(item.id, (item, 0.0))[1] + 1 / (60 + rank))
         for rank, item in enumerate(vector, start=1):
             fused[item.id] = (item, fused.get(item.id, (item, 0.0))[1] + 1 / (60 + rank))
 
-        ranked = sorted(fused.values(), key=lambda pair: (match_count(pair[0]), pair[1]), reverse=True)
+        ranked = sorted(
+            fused.values(),
+            key=lambda pair: (
+                match_count(pair[0]),
+                self._vector_hit_is_strong(pair[0], vector_rank.get(pair[0].id), document_id),
+                pair[1],
+            ),
+            reverse=True,
+        )
         candidates: list[EvidenceUnit] = []
         for item, score in ranked:
             if document_id and item.document_id != document_id:
                 continue
             matches = match_count(item)
-            if matches < required_matches:
+            lexical_ok = matches >= required_matches
+            vector_ok = self._vector_hit_is_strong(item, vector_rank.get(item.id), document_id)
+            # Hybrid intent: strong semantic hits survive even when query language ≠ document language.
+            if not (lexical_ok or vector_ok):
                 continue
-            candidates.append(replace(item, metadata={**item.metadata, "score": item.metadata.get("score", score), "matches": matches}))
+            candidates.append(
+                replace(
+                    item,
+                    metadata={
+                        **item.metadata,
+                        "score": item.metadata.get("score", score),
+                        "matches": matches,
+                        "selection": "lexical" if lexical_ok and not vector_ok else ("vector" if vector_ok and not lexical_ok else "hybrid"),
+                    },
+                )
+            )
             if len(candidates) == 4:
                 break
         return candidates
@@ -504,7 +621,7 @@ class NodeService:
             clean_answer = clean_answer.split("</think>")[-1]
         elif "<think>" in clean_answer:
             clean_answer = re.sub(r"<think>[\s\S]*?(?:<\/think>|$)", "", clean_answer)
-        clean_answer = re.sub(r"\s+", " ", re.sub(r"\[EVIDENCE:[0-9a-fA-F-]{36}\]", "", clean_answer)).strip()
+        clean_answer = re.sub(r"\s+", " ", NodeService._EVIDENCE_CITE.sub("", clean_answer)).strip()
         if len(clean_answer) > 220:
             clean_answer = f"{clean_answer[:217].rstrip()}..."
         entry = f"Usuario: {clean_question}. Respuesta: {clean_answer}"
@@ -533,7 +650,7 @@ class NodeService:
     @staticmethod
     def _render_evidence(item: EvidenceUnit) -> str:
         location = ", ".join(f"{key}={value}" for key, value in item.locator.items() if value not in (None, False)) or "document"
-        return f"[EVIDENCE id={item.id}; {item.metadata.get('filename', 'document')}; {location}]\n{item.content}"
+        return f"[EVIDENCE:{item.id}] ({item.metadata.get('filename', 'document')}; {location})\n{item.content}"
 
     @staticmethod
     def _sources(evidence: list[EvidenceUnit]) -> list[dict]:

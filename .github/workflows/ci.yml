@@ -124,6 +124,11 @@ jobs:
           cd zyrabit-slm/web-ui
           pnpm install --frozen-lockfile
 
+      - name: Frontend citation tests
+        run: |
+          cd zyrabit-slm/web-ui
+          pnpm test
+
       - name: Frontend Build Verification
         run: |
           cd zyrabit-slm/web-ui

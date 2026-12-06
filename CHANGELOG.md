@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **CodeQL job restored**: `security.yml` again runs `codeql_analysis` for Python and JavaScript, which is the configuration Code Scanning already has. The default setup stays off so a second analysis category is not created.
+
+## [2.4.10] - 2026-12-06
+
+### Security
+
+- **Semgrep Code on the security workflow (#159)**: `security.yml` runs `semgrep scan` in the official `semgrep/semgrep` image with the Python and JavaScript Code rules. `semgrep ci` exits when `SEMGREP_APP_TOKEN` is unset, so the job stays in CI and does not turn on Secrets, Supply Chain, or Managed Scans. `pip-audit`, Trivy, and gitleaks are unchanged.
+- **Gitleaks on pushes, pull requests, and the weekly audit (#158)**: `security.yml` scans the full git history with the open-source gitleaks 8.24.3 CLI. The action wrapper stops an organization repository when `GITLEAKS_LICENSE` is unset, so the job runs the binary directly. `gitleaks.toml` allowlists only the unit-test fixtures and the docs placeholder `zyrabit-local-token`. `pip-audit` and Trivy are unchanged.
+- **Empty default PII name list (#138)**: When the spaCy model is missing, the name fallback no longer ships with personal names. `PII_CUSTOM_NAMES` still accepts a comma-separated list for that deployment.
+- **dnspython 2.9.2 / opentelemetry-api 1.45.2**: Lock overrides clear CVE-2026-128089 and CVE-2026-126360 so `pip-audit` no longer fails on undocumented advisories.
+- **filelock 4.3.3**: The lock override leaves the CVE-2026-144333 batch (30 advisories on 4.2.4). Docs portal overrides move `cross-spawn` to 8.0.0 (CVE-2026-137199) and `websocket-driver` to 0.8.3 (CVE-2026-140004).
+- **Docker socket hardening (#213)**: `zyrabit-api` no longer mounts the host `/var/run/docker.sock`. MCP `docker_*` tools reach a read-only `tecnativa/docker-socket-proxy` (`CONTAINERS` only) and filter containers with `DOCKER_MCP_CONTAINER_ALLOWLIST` (default `zyrabit-*`). Chroma (`zyrabit-db`) no longer publishes host port `8000` (compose-network only). Compose integrity tests reject a raw API sock mount or a published Chroma port.
+
+### Fixed
+
+- **Cited passages sit next to the answer (#137)**: Chat no longer hides `[EVIDENCE:…]` behind an English “Sources” panel. The matching file, page, and excerpt render in Spanish beside the answer. A greeting with no sources stays free of an empty citation block, and the reasoning disclosure still folds separately.
+- **`zyra status` / `verify` no longer report a healthy incomplete stack (#212)**: `status` requires `zyrabit-api`, `zyrabit-web`, `zyrabit-db`, `zyrabit-mcp`, and the Docker engine container when the provider uses one. The JSON/`status` display uses real container names (`zyrabit-web`, not the Compose project label `zyrabit-platform`). `verify` waits out Docker health `starting` (or fails after `VERIFY_STARTING_TIMEOUT_SECONDS`, default 60) instead of treating it as OK.
+- **Hybrid retrieval no longer blocks Spanish questions on English documents (#208)**: Evidence selection keeps strong vector hits *or* lexical term matches. Instruction words (`resume`, `explica`, `viñetas`, …) are stripped from the lexical gate. Vector distances from `similarity_search_with_score` feed the strength check so out-of-domain weak neighbors still abstain.
+- **`/v1/extract` renames `valid` → `schema_valid` (#214)**: The flag only means required fields and JSON types match the schema, not that values are factually grounded. Response adds `ungrounded_fields` for string/number values that do not appear literally in the source text. Breaking rename — update clients that read `valid`.
+- **Chroma document delete actually removes vectors**: `ChromaAdapter.delete` now deletes by `document_id` metadata filter instead of `pass`. `ChromaEvidenceIndex.delete` no longer swallows errors and fails if vectors remain. `DELETE /v1/documents/{id}` removes vectors before metadata so a failed index cleanup cannot report success. Reindex drops the previous document's vectors after the new version is indexed (#206).
+- **Citation format mismatch (#207)**: Evidence blocks rendered to the model now use canonical `[EVIDENCE:uuid]` (metadata stays outside the tag). Grounding validation accepts common small-model variants (`id=`, `uuid=`, locator suffixes) when the UUID was supplied. With a selected document, failed grounding uses the extractive fallback instead of returning ungrounded `model-knowledge`.
+- **Docs: MCP `:8001` claims**: README and docs-portal now describe `:8001` as the installer diagnostic MCP server and ReAct tooling as in-process FastMCP; removed the broken `uv … run zyrabit-mcp` client snippet (#211).
+- **MCP docker diagnostics**: Removed duplicate `docker_list_containers` / `docker_get_logs` / `docker_inspect_container` FastMCP registrations that triggered "Tool already exists" warnings on import (#210).
+- **PyMuPDF import**: PDF parsers now use `import pymupdf as fitz` instead of the deprecated bare `import fitz` (#210).
+- **Ollama honors token limits and skips ReadTimeout retries**: `OllamaInferenceAdapter` maps `max_tokens`→`num_predict` and `repetition_penalty`→`repeat_penalty`. Read timeouts fail once instead of retrying for up to ~15 minutes on a busy engine (#209).
+- **Hybrid RAG document filter**: `VectorStorePort.similarity_search` and `ChromaAdapter` now accept an optional metadata `filter`, so scoped vector search no longer raises `TypeError` and silently fall back to lexical-only retrieval. When vector search still fails, the query logs the degradation and sets `metadata.retrieval=lexical-fallback` (#205).
+- **Embedding timeout and honest health**: `DirectOllamaEmbeddings` uses configurable `EMBEDDING_TIMEOUT_SECONDS` (default 60) with retries and optional `EMBEDDING_BATCH_SIZE`. Health reflects recent embed failures and latency near the timeout budget instead of only `/api/tags`. Hybrid query marks `metadata.retrieval=lexical-fallback` when vector search fails (#204).
+
 ## [2.4.9] - 2026-11-10
 
 ### Security

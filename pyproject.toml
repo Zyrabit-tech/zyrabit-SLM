@@ -1,6 +1,6 @@
 [project]
 name = "zyrabit-platform"
-version = "2.4.9"
+version = "2.4.10"
 description = "The Open Platform for Sovereign AI"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -59,7 +59,14 @@ dev = [
 managed = true
 package = false
 # requests-oauthlib pulls oauthlib. 4.0.0 accepts a bogus device-code grant (CVE-2026-49272).
-override-dependencies = ["oauthlib>=4.0.1"]
+# Transitive bumps: dnspython 2.9.1 (CVE-2026-128089), opentelemetry-api 1.45.1 (CVE-2026-126360).
+# filelock 4.2.4 is inside the CVE-2026-144333 batch; 4.3.3 is the published fix.
+override-dependencies = [
+    "oauthlib>=4.0.1",
+    "dnspython>=2.9.2",
+    "opentelemetry-api>=1.45.2",
+    "filelock>=4.3.3",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["zyrabit-slm/api-rag"]
