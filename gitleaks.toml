@@ -1,0 +1,14 @@
+# False positives only. A live credential must be rotated, not added here.
+title = "Zyrabit"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Unit-test fixtures and the docs curl placeholder. They are not deployed credentials."
+regexes = [
+  '''web-secret-key-123''',
+  '''n8n-secret-key-456''',
+  '''legacy-token-789''',
+  '''zyrabit-local-token''',
+]
