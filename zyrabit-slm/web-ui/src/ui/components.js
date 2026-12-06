@@ -2,6 +2,7 @@
  * Zyrabit Sovereign Web Components
  * Pure Custom Elements without dependencies.
  */
+import { citationsFor, escapeHtml, renderCitations, splitThought, stripEvidenceMarkers } from './citations.js';
 
 /**
  * <zyra-status-dot>
@@ -176,9 +177,19 @@ class ZyraChatMessage extends HTMLElement {
                 .wrapper { 
                     display: flex; 
                     flex-direction: column;
-                    max-width: min(100%, 720px);
+                    max-width: min(100%, ${isUser ? '720px' : '960px'});
                     ${isUser ? 'margin-left: auto; align-items: flex-end;' : 'align-items: flex-start;'} 
                 }
+                .answer-layout { display: grid; gap: 14px; align-items: start; }
+                .answer-layout.has-citations { width: 100%; }
+                @media (min-width: 720px) {
+                    .answer-layout.has-citations { grid-template-columns: minmax(0, 1.45fr) minmax(200px, .8fr); }
+                }
+                .citations { display: grid; gap: 8px; }
+                .citation { border: 1px solid #d5e3e6; background: #f4f8f8; border-radius: 10px; padding: 10px 12px; }
+                .citation-kicker { margin: 0 0 4px; color: #607785; font-size: 10px; font-weight: 720; letter-spacing: .06em; text-transform: uppercase; }
+                .citation-file { margin: 0; color: #24343d; font-size: 13px; font-weight: 680; }
+                .citation-excerpt { margin: 8px 0 0; color: #41515a; font-size: 12.5px; line-height: 1.5; }
                 
                 .bubble { 
                     padding: 2px 0;
@@ -316,10 +327,6 @@ class ZyraChatMessage extends HTMLElement {
                     font-family: inherit;
                 }
                 
-                .meta summary { cursor: pointer; font-weight: 650; color: #3f5a6d; list-style: none; }
-                .meta summary::-webkit-details-marker { display: none; }
-                .sources { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-                .source-pill { background: #f2f5f5; padding: 3px 7px; border-radius: 999px; font-size: 10px; border: 1px solid #e0e7e7; color: #45545e; }
                 .thought-box { margin-bottom: 12px; border: 1px solid #d0dfe5; background: #f0f6f8; border-radius: 10px; padding: 0 12px; }
                 .thought-box summary { cursor: pointer; padding: 9px 0; color: #4a6375; font-size: 12px; font-weight: 650; display: flex; align-items: center; gap: 6px; user-select: none; }
                 .thought-box .thought-content { max-height: 320px; overflow-y: auto; padding: 0 0 10px; color: #556875; font-size: 12px; line-height: 1.5; font-family: ui-monospace, SFMono-Regular, monospace; border-top: 1px solid #e1ebef; }
@@ -335,40 +342,19 @@ class ZyraChatMessage extends HTMLElement {
             </div>
         `;
         const content = this.shadowRoot.getElementById('content');
-        let text = this._text || '';
-        let thoughtHtml = '';
-        let thoughtText = '';
-
-        if (text.includes('</think>')) {
-            const parts = text.split('</think>');
-            thoughtText = parts[0].replace(/<think>/i, '').trim();
-            text = parts.slice(1).join('</think>').trim();
-        } else if (/<think>/i.test(text)) {
-            const thinkMatch = text.match(/<think>([\s\S]*)$/i);
-            if (thinkMatch) {
-                thoughtText = thinkMatch[1].trim();
-                text = text.replace(/<think>[\s\S]*$/i, '').trim();
-            }
-        }
-
-        if (thoughtText) {
-            thoughtHtml = `
-                <details class="thought-box">
-                    <summary><span>🧠</span> Proceso de Razonamiento (Pensamiento)</summary>
-                    <div class="thought-content">${parseMarkdown(thoughtText)}</div>
-                </details>
-            `;
-        }
-
-        const cleanText = text
-            .replace(/\n?\[EVIDENCE:[0-9a-fA-F-]{36}\]/g, '')
-            .replace(/\n{0,2}(?:evidencia|evidence|fuente|source):\s*$/i, '')
-            .trim();
-        if (this._metadata?.decision === 'evidence-extractive-fallback') {
-            content.innerHTML = `${thoughtHtml}<p class="evidence-intro">No pude validar una redacción del modelo. Te dejo el pasaje recuperado para que lo revises directamente.</p><details class="evidence-excerpt"><summary>Ver pasaje verificable</summary><div class="excerpt-body">${parseMarkdown(cleanText.replace(/^No puedo verificar[\s\S]*?documento seleccionado:\s*/i, ''))}</div></details>`;
-        } else {
-            content.innerHTML = `${thoughtHtml}${parseMarkdown(cleanText || (thoughtHtml ? '*(Razonamiento completado sin respuesta explícita adicional)*' : ''))}`;
-        }
+        const { thoughtText, answerText } = splitThought(this._text || '');
+        const thoughtHtml = thoughtText
+            ? `<details class="thought-box"><summary><span>🧠</span> Proceso de Razonamiento (Pensamiento)</summary><div class="thought-content">${parseMarkdown(thoughtText)}</div></details>`
+            : '';
+        const cleanText = stripEvidenceMarkers(answerText);
+        const citations = isUser ? [] : citationsFor(this._metadata, answerText);
+        const citationsHtml = renderCitations(citations);
+        const prose = parseMarkdown(cleanText || (thoughtHtml ? '*(Razonamiento completado sin respuesta explícita adicional)*' : ''));
+        const layoutClass = citationsHtml ? 'answer-layout has-citations' : 'answer-layout';
+        const fallbackNote = this._metadata?.decision === 'evidence-extractive-fallback'
+            ? '<p class="evidence-intro">No pude validar una redacción del modelo. El pasaje recuperado queda a la vista.</p>'
+            : '';
+        content.innerHTML = `${thoughtHtml}<div class="${layoutClass}"><div class="answer-prose">${fallbackNote}${prose}</div>${citationsHtml}</div>`;
     }
 
 
@@ -384,12 +370,6 @@ class ZyraChatMessage extends HTMLElement {
     renderMetadata() {
         if (!this._metadata) return '';
         const m = this._metadata;
-        const escapeHtml = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#039;');
-        const sources = m.sources ? m.sources.map(source => {
-            if (typeof source === 'string') return `<span class="source-pill">${escapeHtml(source)}</span>`;
-            const location = source.locator?.page ? `p. ${source.locator.page}` : source.locator?.sheet ? `${source.locator.sheet} ${source.locator.range || ''}` : source.locator?.slide ? `slide ${source.locator.slide}` : 'evidence';
-            return `<span class="source-pill" title="${escapeHtml(source.excerpt || '')}">${escapeHtml(source.filename || 'document')} · ${escapeHtml(location)}</span>`;
-        }).join('') : '';
         const latency = m.latency_seconds != null ? ` · ${(Number(m.latency_seconds) * 1000).toFixed(0)} ms` : '';
         const decisionLabels = {
             'library-empty-greeting': 'Biblioteca vacía · bienvenida',
@@ -411,10 +391,7 @@ class ZyraChatMessage extends HTMLElement {
         };
         const decision = escapeHtml(decisionLabels[m.decision] || 'Estado de consulta no especificado');
 
-        return `
-            <div class="meta">${decision}${latency}</div>
-            ${sources ? `<details class="meta"><summary>Sources · ${m.rag_hits || 0} passages</summary><div class="sources">${sources}</div></details>` : ''}
-        `;
+        return `<div class="meta">${decision}${latency}</div>`;
     }
 }
 
