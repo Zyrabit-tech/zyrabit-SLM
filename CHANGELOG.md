@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.10] - 2026-12-06
+
 ### Security
 
 - **Semgrep Code on the security workflow (#159)**: `security.yml` runs `semgrep scan` in the official `semgrep/semgrep` image with the Python and JavaScript Code rules. `semgrep ci` exits when `SEMGREP_APP_TOKEN` is unset, so the job stays in CI and does not turn on Secrets, Supply Chain, or Managed Scans. `pip-audit`, Trivy, and gitleaks are unchanged.
