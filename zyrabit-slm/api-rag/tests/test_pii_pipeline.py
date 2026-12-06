@@ -9,8 +9,11 @@ from app.core.security.pii_pipeline import (
     detect_entities,
     dedupe_entities,
     build_default_pipeline,
+    build_default_detectors,
+    custom_name_detector,
     PipelineContext,
     EntitySpan,
+    PiiEngine,
     ShardAnonymizationInterceptor
 )
 
@@ -100,7 +103,6 @@ def test_detect_entities_in_shard():
     assert "phone" in label_set
     assert "amount" in label_set
     assert "ssn" in label_set
-    assert "name" in label_set
 
 def test_dedupe_entities():
     # Overlapping entities testing longest match wins
@@ -115,18 +117,43 @@ def test_dedupe_entities():
     assert dedupe_entities([]) == []
 
 def test_anonymize_text_and_deanonymize():
-    original = "My name is Abraham Gomez. My email is abraham@example.com."
+    original = "My email is abraham@example.com."
     result = anonymize_text(original)
-    
-    # Check that placeholders are inserted
-    assert "<USER_NAME_1>" in result.sanitized_text
+
     assert "<USER_EMAIL_1>" in result.sanitized_text
-    assert "Abraham Gomez" not in result.sanitized_text
     assert "abraham@example.com" not in result.sanitized_text
 
-    # Reconstruct
     restored = deanonymize_text(result.sanitized_text, result.token_map)
     assert restored == original
+
+
+def test_missing_model_does_not_mask_personal_names_by_default(monkeypatch):
+    monkeypatch.delenv("PII_CUSTOM_NAMES", raising=False)
+    assert custom_name_detector() is None
+    assert custom_name_detector(" , , ") is None
+
+    engine = PiiEngine(build_default_detectors(ner_available=False, custom_names=""))
+    text = "Abraham Gomez emailed John Doe about Alice."
+    result = engine.anonymize(text)
+    assert result.sanitized_text == text
+    assert result.detected_entities.get("name", 0) == 0
+
+
+def test_custom_names_mask_exact_names_when_model_is_missing(monkeypatch):
+    monkeypatch.setenv("PII_CUSTOM_NAMES", "Abraham Gomez, Alice Doe")
+    engine = PiiEngine(build_default_detectors(ner_available=False))
+    text = "Abraham Gomez met alice doe."
+    result = engine.anonymize(text)
+
+    assert "abraham gomez" not in result.sanitized_text.lower()
+    assert "alice doe" not in result.sanitized_text.lower()
+    assert "<USER_NAME_1>" in result.sanitized_text
+    assert "<USER_NAME_2>" in result.sanitized_text
+    assert result.detected_entities["name"] == 2
+    assert deanonymize_text(result.sanitized_text, result.token_map) == text
+
+    other = engine.anonymize("Priya Natarajan sent the invoice.")
+    assert other.sanitized_text == "Priya Natarajan sent the invoice."
 
 def test_anonymize_text_empty():
     res = anonymize_text("just normal text without entities")
